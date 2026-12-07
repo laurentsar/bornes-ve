@@ -24,9 +24,10 @@
 
   <nav class="tabs">
     <button class="tab active" data-tab="mine">⭐ Favoris</button>
-    <button class="tab" data-tab="search">🔎 Recherche</button>
+    <button class="tab" data-tab="search">🔎 Chercher</button>
     <button class="tab" data-tab="map">🗺️ Carte</button>
-    <button class="tab" data-tab="info">ℹ️ Infos</button>
+    <button class="tab" data-tab="charges">⚡ Recharges</button>
+    <button class="tab tab-ico" data-tab="info" title="Infos et réglages">ℹ️</button>
   </nav>
 
   <!-- ============================ MES BORNES ============================ -->
@@ -55,6 +56,13 @@
 
   <!-- ============================ RECHERCHE ============================ -->
   <section id="tab-search" class="tab-panel">
+    <div id="carBar" class="car-bar" hidden>
+      <span id="carBarTxt"></span>
+      <span class="car-bar-btns">
+        <button id="carAroundBtn" class="chip" type="button">🚗 Autour de la voiture</button>
+        <button id="carRefreshBtn" class="chip" type="button" title="Relire la voiture dans Home Assistant">↻</button>
+      </span>
+    </div>
     <div class="search-box">
       <input id="communeInput" type="text" inputmode="search" placeholder="Commune ou enseigne (Colomiers, Lidl, Tesla…)" />
       <button id="searchBtn" class="primary">Chercher</button>
@@ -73,7 +81,40 @@
       </label>
     </div>
 
+    <details id="rtBox" class="rt-box">
+      <summary>🛣️ Bornes sur un trajet</summary>
+      <input id="rtFrom" type="text" placeholder="Départ (vide = ma position)" />
+      <input id="rtTo" type="text" placeholder="Destination (ville ou adresse)" />
+      <div class="filter-row">
+        <label class="filter-label">Puissance
+          <select id="rtPower">
+            <option value="22">≥ 22 kW</option>
+            <option value="50" selected>≥ 50 kW</option>
+            <option value="100">≥ 100 kW</option>
+            <option value="150">≥ 150 kW</option>
+          </select>
+        </label>
+        <label class="filter-label">Écart max
+          <select id="rtCorridor">
+            <option value="1">1 km</option>
+            <option value="3" selected>3 km</option>
+            <option value="5">5 km</option>
+          </select>
+        </label>
+      </div>
+      <div class="rt-actions">
+        <button id="rtBtn" class="primary" type="button">Chercher sur le trajet</button>
+        <button id="rtMapBtn" class="ghost" type="button" hidden>🗺️ Voir sur la carte</button>
+      </div>
+      <p class="muted">France uniquement (base officielle française). Itinéraire : OSRM / OpenStreetMap.</p>
+    </details>
+
     <div class="filters">
+      <button id="toggleOthers" type="button" class="seg"></button>
+      <div class="chip-row">
+        <button id="compatChip" type="button" class="chip"></button>
+        <button id="reachChip" type="button" class="chip" hidden></button>
+      </div>
       <div class="filter-group">
         <span class="filter-label">Fournisseurs</span>
         <div class="ms">
@@ -86,8 +127,6 @@
             <div id="opList" class="ms-list"></div>
           </div>
         </div>
-        <button id="toggleOthers" type="button" class="chip">➕ Afficher aussi les autres réseaux</button>
-        <p class="muted" id="toggleOthersHint">Par défaut : Tesla, Lidl, Izivia uniquement.</p>
       </div>
       <div class="filter-row">
         <label class="filter-label">Puiss. min
@@ -115,8 +154,57 @@
     </div>
   </section>
 
+  <!-- ============================ RECHARGES ============================ -->
+  <section id="tab-charges" class="tab-panel">
+    <div id="rcSummary" class="rc-summary"></div>
+    <div class="info-card rc-form">
+      <h2>Ajouter une recharge</h2>
+      <div class="filter-row">
+        <input id="rcDate" type="date" />
+        <select id="rcPlace"></select>
+      </div>
+      <input id="rcOther" type="text" placeholder="Nom du lieu" hidden />
+      <div class="filter-row">
+        <input id="rcKwh" type="number" step="0.1" min="0" inputmode="decimal" placeholder="kWh rechargés" />
+        <input id="rcPrix" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Prix total (€)" />
+      </div>
+      <input id="rcNote" type="text" placeholder="Note (facultatif)" />
+      <div><button id="rcAdd" class="primary" type="button">➕ Ajouter</button> <span id="rcMsg" class="muted"></span></div>
+      <p class="muted">Prix laissé vide = calculé avec ton prix pour ce lieu. Les totaux sont envoyés à
+      Home Assistant (<code>sensor.bornes_ve_recharges</code>) si la sauvegarde HA est configurée.</p>
+    </div>
+    <div id="rcList"></div>
+  </section>
+
   <!-- ============================ INFOS ============================ -->
   <section id="tab-info" class="tab-panel">
+    <div class="info-card">
+      <h2>🚗 Ma voiture</h2>
+      <p class="muted">Sert à filtrer les bornes compatibles, à afficher la puissance réellement reçue et le
+      coût d'une recharge 20→80 %.</p>
+      <div class="veh-grid">
+        <label>Modèle<input id="veh_nom" type="text" /></label>
+        <label>Batterie utile (kWh)<input id="veh_capKwh" type="number" step="0.5" inputmode="decimal" /></label>
+        <label>Max DC (kW)<input id="veh_dcMax" type="number" step="1" inputmode="numeric" /></label>
+        <label>Max AC (kW)<input id="veh_acMax" type="number" step="0.5" inputmode="decimal" /></label>
+        <label>Prix par défaut (€/kWh)<input id="veh_prixDefaut" type="number" step="0.01" inputmode="decimal" /></label>
+        <label>Prix maison (€/kWh)<input id="veh_prixMaison" type="number" step="0.01" inputmode="decimal" /></label>
+      </div>
+      <div class="veh-plugs">Prises :
+        <label><input class="veh-plug" type="checkbox" value="CCS Combo"> CCS</label>
+        <label><input class="veh-plug" type="checkbox" value="Type 2"> Type 2</label>
+        <label><input class="veh-plug" type="checkbox" value="CHAdeMO"> CHAdeMO</label>
+        <label><input class="veh-plug" type="checkbox" value="Type E/F"> Prise E/F</label>
+      </div>
+      <p class="muted">Model Y : Propulsion ≈ 175 kW max en DC, Grande Autonomie ≈ 250 kW ; 11 kW en AC.</p>
+      <div><button id="vehSave" class="primary" type="button">Enregistrer</button><span id="vehMsg" class="muted"></span></div>
+      <h2>🏠 Lien Home Assistant</h2>
+      <p class="muted">Lit la batterie, l'autonomie et la position de la voiture, la capacité de la batterie
+      et ton prix d'électricité, avec la même connexion que la sauvegarde (section plus bas).</p>
+      <button id="carLoadBtn" class="ghost" type="button">🔄 Lire la voiture dans Home Assistant</button>
+      <p id="carStatus" class="muted"></p>
+    </div>
+
     <div class="info-card">
       <h2>À quoi sert cette appli</h2>
       <p>Référence tes bornes de recharge VE à partir de la <b>base officielle du gouvernement</b>
@@ -145,6 +233,17 @@
       </label>
       <div style="margin-top:10px"><button id="cpSaveBtn" class="primary">Enregistrer la clé</button>
         <span id="cpSaveState" class="muted"></span></div>
+
+      <h2>💬 Avis publics (Open Charge Map)</h2>
+      <p class="muted">Affiche les commentaires, notes et signalements (en panne, fonctionne…) laissés par les
+      utilisateurs (bouton « 💬 Avis publics » sur les bornes). Clé gratuite : crée un compte sur
+      <a href="https://openchargemap.org/site/loginprovider/beginlogin" target="_blank" rel="noopener">openchargemap.org</a>,
+      puis <i>My profile → My Apps → Register an application</i>.</p>
+      <label class="muted">Clé API Open Charge Map
+        <input id="ocmKeyInput" type="text" placeholder="colle ta clé ici" style="width:100%;margin-top:4px" />
+      </label>
+      <div style="margin-top:10px"><button id="ocmSaveBtn" class="primary">Enregistrer la clé</button>
+        <span id="ocmSaveState" class="muted"></span></div>
 
       <h2>Sauvegarde des données</h2>
       <p class="muted">« Mes bornes » et tes prix perso vivent sur ce téléphone : désinstaller
@@ -209,12 +308,13 @@
 
   <script>
     window.UPDATE_REPO = 'laurentsar/bornes-ve';
-    window.APP_VERSION = '1.33';
+    window.APP_VERSION = '1.34';
   </script>
   <script src="vendor/leaflet/leaflet.js"></script>
   <script src="app.js"></script>
+  <script src="plus.js"></script>
   <script src="update-check.js"></script>
-  <script>window.BACKUP_APP = 'bornes-ve';</script>
+  <script>window.BACKUP_APP = 'bornes-ve'; window.BACKUP_SKIP = [/^bornesCache:/, /^bornesVoiture:/];</script>
   <script src="autobackup.js"></script>
   <script>AutoBackup.mount(document.getElementById('backup-panel'));</script>
 </body>

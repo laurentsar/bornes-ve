@@ -196,6 +196,7 @@ function groupStations(rows) {
     const op = r.nom_operateur || r.nom_enseigne || r.nom_amenageur;
     if (op) s.operateurs.add(op);
     if (r.id_station_itinerance) s.ids.add(r.id_station_itinerance);
+    if (r.__routeKm != null) s.routeKm = Math.min(s.routeKm != null ? s.routeKm : 1e9, r.__routeKm);
     if (truthy(r.gratuit)) s.gratuit = true;
     if (truthy(r.paiement_cb)) s.cb = true;
     if (!s.tarification && r.tarification) s.tarification = r.tarification;
@@ -344,9 +345,10 @@ function renderOpMenu(stations) {
 }
 function updateToggleOthersBtn() {
   const btn = el('toggleOthers');
-  btn.textContent = showOthers ? '✅ Tous les réseaux affichés' : '➕ Afficher aussi les autres réseaux';
+  btn.innerHTML = showOthers
+    ? '<span class="seg-on">🌐 Tous les réseaux</span><span class="seg-off">⭐ Tesla · Lidl · Izivia · Aldi</span>'
+    : '<span class="seg-off">🌐 Tous les réseaux</span><span class="seg-on">⭐ Tesla · Lidl · Izivia · Aldi</span>';
   btn.classList.toggle('on', showOthers);
-  el('toggleOthersHint').style.display = showOthers ? 'none' : 'block';
 }
 // Filtre visuel de la liste selon le champ de recherche du menu.
 function filterOpList() {
@@ -369,26 +371,40 @@ function renderSearch() {
 function renderResults() {
   const minPow = num(el('powerFilter').value);
   const radius = num(el('radiusFilter').value) || 5;
+  let hiddenOthers = 0;
   const filtered = currentStations.filter(s => {
-    if (!showOthers && !isPriorityOp(s)) return false;
+    if (!plusFilter(s)) return false;
+    if (!showOthers && !isPriorityOp(s)) { hiddenOthers++; return false; }
     if (activeOps.size) {
       const ops = ((s.operateurs && s.operateurs.length) ? s.operateurs : [s.operateur]).map(opNorm);
       if (!ops.some(o => activeOps.has(o))) return false;
     }
     if (minPow && s.puissance < minPow) return false;
-    if (geoSort && userPos) { const d = stationDist(s); if (d != null && d > radius) return false; }
+    if (geoSort && userPos && !routeInfo) { const d = stationDist(s); if (d != null && d > radius) return false; }
     return true;
   });
 
-  if (geoSort && userPos) {
+  if (routeInfo) {
+    filtered.sort((a, b) => (a.routeKm ?? 1e9) - (b.routeKm ?? 1e9));
+  } else if (geoSort && userPos) {
     filtered.sort((a, b) => (stationDist(a) ?? 1e9) - (stationDist(b) ?? 1e9));
   }
 
+  // Réseaux masqués : on le DIT (sinon on croit que l'app ne trouve rien).
+  const hiddenTxt = hiddenOthers
+    ? ` · ${hiddenOthers} d'autres réseaux masquée${hiddenOthers > 1 ? 's' : ''}` : '';
   el('searchStatus').textContent = searchRaw.length
-    ? (geoSort ? '📍 ' : '') + `${filtered.length} station(s) · ${searchRaw.length} points de charge trouvés`
+    ? routeStatusPrefix() + (geoSort ? '📍 ' : '') + `${filtered.length} station(s)${hiddenTxt} · ${searchRaw.length} points de charge`
     : '';
-  el('searchList').innerHTML = filtered.map(s => card(s, false)).join('') ||
-    (searchRaw.length ? '<p class="empty">Aucune borne ne correspond aux filtres.</p>' : '');
+  let empty = '';
+  if (searchRaw.length && !filtered.length) {
+    empty = hiddenOthers
+      ? `<p class="empty">Aucune borne Tesla / Lidl / Izivia / Aldi ici.<br><button class="primary" id="showOthersNow">Afficher les ${hiddenOthers} autres stations</button></p>`
+      : '<p class="empty">Aucune borne ne correspond aux filtres.</p>';
+  }
+  el('searchList').innerHTML = filtered.map(s => card(s, false)).join('') || empty;
+  const so = el('showOthersNow');
+  if (so) so.onclick = () => el('toggleOthers').click();
   wireCards(el('searchList'));
 }
 
@@ -501,7 +517,7 @@ function card(s, mine, it) {
   // Résumé toujours visible (en-tête) : distance · puissance · nb pompes.
   const summ = [];
   if (d != null) summ.push('📍 ' + fmtDist(d));
-  if (s.puissance) summ.push('⚡ ' + s.puissance + ' kW');
+  if (s.puissance) summ.push(powerLabel(s));
   if (s.pdc) summ.push(s.pdc + ' pompe' + (s.pdc > 1 ? 's' : ''));
   // Badges détaillés (dans le corps dépliable) : prises + gratuit + CB + péage.
   const badges = [];
@@ -569,6 +585,7 @@ function card(s, mine, it) {
       ${cpBtn}${navBtn}${mapBtn}`;
   }
 
+  cardExtraSummary(s, aid).forEach(x => summ.push(x));
   const open = expandedCards.has(aid);
   const nbOp = s.nbOperateurs > 1 ? ' +' + (s.nbOperateurs - 1) + ' réseau' + (s.nbOperateurs > 2 ? 'x' : '') : '';
   return `<div class="card${open ? ' open' : ''}" data-card="${esc(aid)}">
@@ -585,6 +602,7 @@ function card(s, mine, it) {
       <p class="card-addr">📍 ${esc(s.adresse)}</p>
       ${badges.length ? `<div class="badges">${badges.join('')}</div>` : ''}
       ${mine ? myPriceLine(it) : ''}
+      ${cardExtraBody(s, aid, mine ? it : myStations.find(m => m.id === s.id))}
       ${tarif}
       ${stdTarifHtml}
       ${s.horaires ? `<div class="maj">🕑 ${esc(s.horaires)}</div>` : ''}
@@ -620,6 +638,7 @@ function wireCards(root) {
   root.querySelectorAll('[data-del]').forEach(b => b.onclick = () => delStation(b.dataset.del));
   root.querySelectorAll('[data-price]').forEach(b => b.onclick = () => openPrice(b.dataset.price));
   root.querySelectorAll('[data-cp]').forEach(b => b.onclick = () => openChargePrice(b.dataset.cp));
+  wirePlus(root);
 }
 
 function addStation(id) {
@@ -708,7 +727,9 @@ async function doSearch() {
   const term = el('communeInput').value.trim();
   if (!term) { el('searchStatus').textContent = 'Entre une commune ou une enseigne.'; return; }
   geoSort = false;                       // recherche texte : pas de tri distance
+  clearRoute();
   el('geoBtn').classList.remove('active');
+  const cacheKey = 'q:' + term.toLowerCase();
   el('searchStatus').innerHTML = '<span class="spin">⏳</span> Recherche officielle…';
   el('searchList').innerHTML = '';
   try {
@@ -738,9 +759,12 @@ async function doSearch() {
     }
     failIfAllFailed(rows, errs);
     searchRaw = rows;
+    if (rows.length) cachePut(cacheKey, rows);
     renderSearch();
     if (!searchRaw.length) el('searchStatus').textContent = 'Aucune borne trouvée pour « ' + term + ' ».';
   } catch (e) {
+    const c = cacheGet(cacheKey);
+    if (c) { searchRaw = c.rows; renderSearch(); offlineNote(c.t); return; }
     el('searchStatus').textContent = '⚠️ Erreur réseau (' + (e && (e.message || e)) + '). Réessaie.';
   }
 }
@@ -750,21 +774,27 @@ async function loadAround() {
   const radius = num(el('radiusFilter').value) || 5;
   el('searchStatus').innerHTML = '<span class="spin">⏳</span> Bornes autour de moi (' + radius + ' km)…';
   el('searchList').innerHTML = '';
+  clearRoute();
+  const cacheKey = 'geo:' + userPos.lat.toFixed(3) + ',' + userPos.lon.toFixed(3) + ':' + radius;
   try {
     // bbox seule plafonne à ~500 lignes : requête dédiée pour les réseaux
     // prioritaires (Tesla/Lidl/Izivia/Aldi) afin qu'ils ne soient jamais exclus.
+    const errs = [];
     const [bboxRows, prioRows] = await Promise.all([
-      fetchByBBox(userPos.lat, userPos.lon, radius),
-      fetchPriorityInBBox(userPos.lat, userPos.lon, radius).catch(() => []),
+      soft(fetchByBBox(userPos.lat, userPos.lon, radius), errs),
+      soft(fetchPriorityInBBox(userPos.lat, userPos.lon, radius), errs),
     ]);
-    searchRaw = mergeRows(bboxRows, prioRows);
+    searchRaw = failIfAllFailed(mergeRows(bboxRows, prioRows), errs);
+    if (searchRaw.length) cachePut(cacheKey, searchRaw);
     geoSort = true;
     el('geoBtn').classList.add('active');   // mode "autour de moi" actif
     renderSearch();
     renderMine();                        // affiche aussi la distance sur "Mes bornes"
-    if (!el('searchList').children.length) el('searchStatus').textContent = 'Aucune borne dans ce rayon.';
+    if (!searchRaw.length) el('searchStatus').textContent = 'Aucune borne dans ce rayon (' + radius + ' km).';
   } catch (e) {
-    el('searchStatus').textContent = '⚠️ Erreur réseau (' + e.message + ').';
+    const c = cacheNearest(userPos.lat, userPos.lon, radius);
+    if (c) { searchRaw = c.rows; geoSort = true; renderSearch(); offlineNote(c.t); return; }
+    el('searchStatus').textContent = '⚠️ Erreur réseau (' + (e && (e.message || e)) + ').';
   }
 }
 // Plugin Capacitor Geolocation si dispo (gère la permission runtime Android),
@@ -891,10 +921,11 @@ async function recenterMap() {
 }
 function showMap() {
   const withCoords = myStations.filter(m => isFinite(num(m.snap.lat)) && isFinite(num(m.snap.lon)) && num(m.snap.lat) !== 0);
-  el('mapEmpty').style.display = withCoords.length ? 'none' : 'block';
-  el('map').style.display = withCoords.length ? 'block' : 'none';
-  el('recenterBtn').hidden = !withCoords.length;
-  if (!withCoords.length) return;
+  const any = withCoords.length || routeInfo;
+  el('mapEmpty').style.display = any ? 'none' : 'block';
+  el('map').style.display = any ? 'block' : 'none';
+  el('recenterBtn').hidden = !any;
+  if (!any) return;
 
   if (!map) {
     map = L.map('map', { zoomControl: true }).setView([46.6, 2.4], 5);
@@ -917,6 +948,9 @@ function showMap() {
     }).addTo(map).bindPopup('📍 Ma position');
     pts.push([userPos.lat, userPos.lon]);
   }
+  // Trajet en cours : on cadre sur l'itinéraire (et ses bornes).
+  const routePts = drawRouteOnMap();
+  if (routePts.length) pts.splice(0, pts.length, ...routePts);
   // Leaflet a besoin que le conteneur soit visible pour se dimensionner.
   setTimeout(() => {
     map.invalidateSize();
@@ -1033,6 +1067,7 @@ async function openChargePrice(id) {
   if (!s) return;
   if (!cpKey()) { alert('Ajoute ta clé ChargePrice dans l’onglet ℹ️ Infos pour voir les prix réels.'); return; }
   el('cpTitle').textContent = s.nom || 'Prix réels';
+  el('cpSub').textContent = 'Tarifs pour une session de ~30 kWh.';
   el('cpList').innerHTML = '<p class="cp-note">⏳ Récupération des tarifs…</p>';
   el('cpModal').hidden = false;
   try {
@@ -1063,6 +1098,7 @@ function initTabs() {
       t.classList.add('active');
       el('tab-' + t.dataset.tab).classList.add('active');
       if (t.dataset.tab === 'map') showMap();
+      if (t.dataset.tab === 'charges') renderRecharges();
     };
   });
 }
@@ -1107,6 +1143,7 @@ function init() {
   updateToggleOthersBtn();
   el('toggleOthers').onclick = () => {
     showOthers = !showOthers;
+    lsSet(SHOW_OTHERS_KEY, showOthers);
     updateToggleOthersBtn();
     renderResults();
   };
@@ -1131,6 +1168,7 @@ function init() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
+  initPlus();
   ensurePosition();   // kilométrage sur toutes les cartes dès le départ
 }
 document.addEventListener('DOMContentLoaded', init);

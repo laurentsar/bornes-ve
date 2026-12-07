@@ -1,8 +1,8 @@
-/* Bornes VE — service worker. Cache l'app shell (offline). Les appels API
-   (tabular-api.data.gouv.fr) ne sont PAS mis en cache : toujours du réseau. */
-const CACHE = 'bornes-ve-v1.33';
+/* Bornes VE — service worker. Cache l'app shell (offline). Les appels externes
+   ne passent PAS par le cache : toujours du réseau. */
+const CACHE = 'bornes-ve-v1.34';
 const SHELL = [
-  'index.html', 'styles.css', 'app.js', 'update-check.js',
+  'index.html', 'styles.css', 'app.js', 'plus.js', 'update-check.js',
   'autobackup.js',
   'manifest.webmanifest', 'img/icon-192.png', 'img/icon-512.png',
   'vendor/leaflet/leaflet.js', 'vendor/leaflet/leaflet.css',
@@ -19,8 +19,9 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  // API officielle : réseau uniquement (données fraîches), pas de cache.
-  if (url.hostname.endsWith('data.gouv.fr') || url.hostname.includes('api.github.com')) return;
+  // Tout ce qui n'est pas l'app (API officielle, itinéraire, Home Assistant, tuiles) :
+  // réseau direct, pas de cache. Le hors ligne des recherches est géré par plus.js.
+  if (url.origin !== self.location.origin) return;
   // App shell : cache-first, repli réseau.
   e.respondWith(caches.match(e.request).then(r => r || fetch(e.request)));
 });

@@ -97,10 +97,31 @@
     return !!(c.url && c.token);
   }
 
+  // En APK, on passe par le plugin natif CapacitorHttp : pas de CORS (HA n'autorise
+  // pas l'origine https://localhost de l'app), et indépendant du réglage
+  // CapacitorHttp.enabled (qui ne concerne que la surcharge de fetch).
+  function nativeHttp() {
+    var C = global.Capacitor;
+    return C && C.isNativePlatform && C.isNativePlatform() && C.Plugins && C.Plugins.CapacitorHttp;
+  }
   function req(path, opt) {
     var c = cfg();
     if (!enabled()) return Promise.reject(new Error('Home Assistant non configuré'));
     opt = opt || {};
+    var H = nativeHttp();
+    if (H) {
+      return H.request({
+        url: c.url + path,
+        method: opt.method || 'GET',
+        headers: { Authorization: 'Bearer ' + c.token, 'Content-Type': 'application/json' },
+        data: opt.body || undefined,
+        connectTimeout: 15000, readTimeout: 30000
+      }).then(function (r) {
+        if (r.status >= 400) throw new Error('HTTP ' + r.status);
+        if (r.status === 204 || r.data == null || r.data === '') return null;
+        return typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+      });
+    }
     return fetch(c.url + path, {
       method: opt.method || 'GET',
       headers: {
