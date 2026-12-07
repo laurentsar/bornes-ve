@@ -204,6 +204,7 @@ function renderCarBar() {
   bar.hidden = false;
   el('carBarTxt').textContent = '🚗 ' + carSummary();
   el('carAroundBtn').hidden = car.lat == null;
+  el('superBtn').hidden = !haReady();
   el('reachChip').hidden = carRangeKm() == null;
 }
 async function searchAroundCar() {
@@ -252,6 +253,8 @@ function cardExtraSummary(s, aid) {
   if (routeInfo && s.routeKm != null) out.unshift('🛣️ km ' + Math.round(s.routeKm));
   const r = inReach(s);
   if (r === false) out.push('<span class="sum-warn">🔋 hors portée</span>');
+  const sb = superBadge(s);
+  if (sb) out.push(sb);
   const a = avisOf(aid);
   if (a && AVIS[a.s]) out.push(`<span class="sum-avis ${AVIS[a.s].c}">${AVIS[a.s].t}</span>`);
   if (a && a.n) out.push('💬');
@@ -736,4 +739,178 @@ function initPlus() {
   renderRecharges();
   // Relevé voiture + publication des totaux au lancement (silencieux si HA absent).
   if (haReady()) { loadCar(true); publishRecharges(); }
+  initPlus135();
+}
+
+// =============================================================================
+// v1.35 — recharge détectée / proximité d'une borne / superchargeurs libres
+// =============================================================================
+const SEEN_KEY = 'bornesRechargeVue';      // dernière session HA déjà traitée
+const NEAR_KEY = 'bornesProchePropose';    // {placeId: 'AAAA-MM-JJ'} propositions déjà faites
+
+// Lieu le plus proche d'un point : favori à < 300 m, sinon borne de la base
+// officielle à < 300 m, sinon rien.
+async function placeNear(lat, lon) {
+  let best = null;
+  myStations.forEach(m => {
+    const d = distKm(lat, lon, num(m.snap.lat), num(m.snap.lon));
+    if (d != null && d <= 0.3 && (!best || d < best.d)) best = { d, id: m.id, nom: m.snap.nom };
+  });
+  if (best) return best;
+  try {
+    const rows = await fetchByBBox(lat, lon, 0.3);
+    groupStations(rows).forEach(s => {
+      const d = distKm(lat, lon, num(s.lat), num(s.lon));
+      if (d != null && (!best || d < best.d)) best = { d, id: null, nom: s.nom, station: s };
+    });
+  } catch (e) { /* hors ligne : lieu à saisir */ }
+  return best;
+}
+function showBanner(html) {
+  const b = el('plusBanner');
+  b.innerHTML = html;
+  b.hidden = false;
+}
+function hideBanner() { el('plusBanner').hidden = true; el('plusBanner').innerHTML = ''; }
+// Ouvre l'onglet Recharges avec le formulaire pré-rempli.
+function prefillRecharge(p) {
+  document.querySelector('.tab[data-tab="charges"]').click();
+  fillRechargeForm();
+  el('rcDate').value = p.date || new Date().toISOString().slice(0, 10);
+  el('rcPlace').value = p.place || '_other';
+  onPlaceChange();
+  if (p.place === '_other') el('rcOther').value = p.nom || '';
+  if (p.kwh) el('rcKwh').value = p.kwh;
+  if (p.note) el('rcNote').value = p.note;
+  el('rcPrix').value = '';
+  suggestPrice();
+  _pendingSession = p.session || null;
+  el('rcKwh').focus();
+}
+let _pendingSession = null;   // id de session HA en cours d'enregistrement
+
+// 1) Session de charge terminée détectée par HA (sensor.tesla_derniere_recharge).
+async function checkDetectedCharge() {
+  if (!haReady()) return;
+  let st;
+  try { st = await haState('sensor.tesla_derniere_recharge'); } catch (e) { return; }
+  if (!st || !st.state || ['unknown', 'unavailable'].includes(st.state)) return;
+  const a = st.attributes || {};
+  if (a.en_cours || num(a.kwh) < 1) return;
+  if (lsGet(SEEN_KEY, '') === st.state) return;
+  if (recharges.some(r => r.session === st.state)) { lsSet(SEEN_KEY, st.state); return; }
+  const date = String(st.state).slice(0, 10);
+  let place = '_other', nom = '';
+  if (a.maison) { place = '_home'; nom = 'Maison'; }
+  else if (isFinite(a.latitude)) {
+    const p = await placeNear(a.latitude, a.longitude);
+    if (p && p.id) { place = p.id; nom = p.nom; } else if (p) nom = p.nom;
+  }
+  const kwh = Math.round(num(a.kwh) * 10) / 10;
+  _detected = { session: st.state, date, place, nom, kwh };
+  showBanner(`<div class="pb-txt">⚡ <b>Recharge détectée</b> : ${String(kwh).replace('.', ',')} kWh le ${fmtDay(st.state)}${nom ? ' — ' + esc(nom) : ''}</div>
+    <div class="pb-btns"><button class="primary" id="pbAdd">Enregistrer</button>
+    <button class="ghost" id="pbSkip">Ignorer</button></div>`);
+  el('pbAdd').onclick = () => { hideBanner(); prefillRecharge(_detected); };
+  el('pbSkip').onclick = () => { lsSet(SEEN_KEY, _detected.session); hideBanner(); };
+}
+let _detected = null;
+
+// 2) App ouverte à moins de 150 m d'un favori : proposer d'enregistrer (1 fois/jour/borne).
+function checkNearFavorite() {
+  if (!userPos || !el('plusBanner').hidden) return;
+  const today = new Date().toISOString().slice(0, 10);
+  const done = lsGet(NEAR_KEY, {});
+  let best = null;
+  myStations.forEach(m => {
+    const d = distKm(userPos.lat, userPos.lon, num(m.snap.lat), num(m.snap.lon));
+    if (d != null && d <= 0.15 && done[m.id] !== today && (!best || d < best.d)) best = { d, m };
+  });
+  if (!best) return;
+  const m = best.m;
+  showBanner(`<div class="pb-txt">📍 Tu es à <b>${esc(m.snap.nom)}</b>. Enregistrer une recharge ici ?</div>
+    <div class="pb-btns"><button class="primary" id="pbAdd">Oui</button><button class="ghost" id="pbSkip">Non</button></div>`);
+  const mark = () => { done[m.id] = today; lsSet(NEAR_KEY, done); hideBanner(); };
+  el('pbAdd').onclick = () => { mark(); prefillRecharge({ place: m.id }); };
+  el('pbSkip').onclick = mark;
+}
+// Position relue sans demander la permission (au retour dans l'app).
+async function refreshPositionSilently() {
+  const prev = userPos;
+  userPos = null;
+  await ensurePosition();
+  if (!userPos) userPos = prev;
+  checkNearFavorite();
+}
+
+// 3) Superchargeurs proches de la voiture, places libres (script HA).
+let superSites = lsGet('bornesSuperchargeurs', null);   // {t, sites}
+async function loadSuperchargers(wake) {
+  el('cpTitle').textContent = '⚡ Superchargeurs proches de la voiture';
+  el('cpSub').textContent = 'Places libres en temps réel (API Tesla, via Home Assistant).';
+  el('cpList').innerHTML = `<p class="cp-note">⏳ ${wake ? 'Réveil de la voiture puis interrogation…' : 'Interrogation de Tesla…'}</p>`;
+  el('cpModal').hidden = false;
+  let res;
+  try {
+    const r = await haReq('/api/services/script/tesla_superchargeurs?return_response', { method: 'POST', body: { reveiller: !!wake } });
+    res = r && r.service_response;
+  } catch (e) {
+    el('cpList').innerHTML = '<p class="cp-note">⚠️ Home Assistant injoignable (' + esc(e.message || e) + ').</p>';
+    return;
+  }
+  if (!res || !res.ok) {
+    const err = (res && res.erreur) || 'réponse vide';
+    if (err === 'endormie' && !wake) {
+      el('cpList').innerHTML = `<p class="cp-note">💤 La voiture dort : Tesla ne répond pas.</p>
+        <button class="primary" id="superWake">Réveiller la voiture et réessayer</button>`;
+      el('superWake').onclick = () => loadSuperchargers(true);
+      return;
+    }
+    const hint = err === 'script' ? 'Le script HA n\'est pas encore actif (redémarrage de Home Assistant nécessaire).'
+      : err === 'jeton' ? 'Jeton Tesla expiré : rouvre l\'appli Tesla ou attends la prochaine relève, puis réessaie.' : esc(err);
+    el('cpList').innerHTML = '<p class="cp-note">⚠️ ' + hint + '</p>';
+    return;
+  }
+  superSites = { t: Date.now(), sites: res.sites || [] };
+  lsSet('bornesSuperchargeurs', superSites);
+  if (!superSites.sites.length) { el('cpList').innerHTML = '<p class="cp-note">Aucun superchargeur autour de la voiture.</p>'; return; }
+  el('cpList').innerHTML = superSites.sites.slice(0, 12).map(s => {
+    const free = s.libres, tot = s.total;
+    const cls = s.ferme ? 'bad' : free == null ? '' : free === 0 ? 'bad' : free <= 2 ? 'mid' : 'good';
+    return `<div class="cp-row"><div><div class="cp-prov">${esc(s.nom)}</div>
+      <div class="cp-tar">${s.km} km · <a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}" target="_blank" rel="noopener">🧭 Y aller</a></div></div>
+      <div class="sc-free ${cls}">${s.ferme ? 'fermé' : (free != null ? free + '/' + tot : '?')}</div></div>`;
+  }).join('');
+  if (searchRaw.length) renderResults();
+}
+// Badge « places libres » sur les cartes Tesla (résultat de moins de 15 min).
+function superBadge(s) {
+  if (!superSites || Date.now() - superSites.t > 15 * 60000) return '';
+  const ops = (s.operateurs && s.operateurs.length ? s.operateurs : [s.operateur]).concat([s.nom]);
+  if (!ops.some(o => /tesla/i.test(o || ''))) return '';
+  const hit = superSites.sites.find(x => distKm(num(s.lat), num(s.lon), x.lat, x.lon) <= 0.4);
+  if (!hit || hit.libres == null) return '';
+  const cls = hit.ferme || hit.libres === 0 ? 'bad' : hit.libres <= 2 ? 'mid' : 'good';
+  return `<span class="sc-free ${cls}">${hit.ferme ? 'fermé' : '🟢 ' + hit.libres + '/' + hit.total + ' libres'}</span>`;
+}
+
+function initPlus135() {
+  el('superBtn').onclick = () => loadSuperchargers(false);
+  // Enregistrer une session détectée = la marquer traitée.
+  const add = el('rcAdd').onclick;
+  el('rcAdd').onclick = () => {
+    const n = recharges.length;
+    add();
+    if (recharges.length > n && _pendingSession) {
+      const r = recharges.find(x => !x.session && x.id === recharges.reduce((a, b) => (a.id > b.id ? a : b)).id);
+      if (r) { r.session = _pendingSession; saveRecharges(); }
+      lsSet(SEEN_KEY, _pendingSession);
+      _pendingSession = null;
+    }
+  };
+  checkDetectedCharge();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    checkDetectedCharge().then(refreshPositionSilently);
+  });
 }

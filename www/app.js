@@ -825,7 +825,7 @@ async function ensurePosition() {
         { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }));
     }
   } catch (e) { /* silencieux */ }
-  if (userPos) { renderMine(); if (searchRaw.length) renderResults(); }
+  if (userPos) { renderMine(); if (searchRaw.length) renderResults(); checkNearFavorite(); }
 }
 
 async function geolocate() {

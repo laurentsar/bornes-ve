@@ -1,6 +1,6 @@
 /* Bornes VE — service worker. Cache l'app shell (offline). Les appels externes
    ne passent PAS par le cache : toujours du réseau. */
-const CACHE = 'bornes-ve-v1.34';
+const CACHE = 'bornes-ve-v1.35';
 const SHELL = [
   'index.html', 'styles.css', 'app.js', 'plus.js', 'update-check.js',
   'autobackup.js',

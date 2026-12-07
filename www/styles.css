@@ -276,3 +276,11 @@ input[type=date]{background:var(--card);border:1px solid var(--line);color:var(-
 .ocm-com.good{border-color:var(--accent)}
 .ocm-com.bad{border-color:var(--danger)}
 .ocm-meta{color:var(--muted);font-size:11.5px;margin-bottom:2px}
+.plus-banner{margin:10px 12px 0;padding:10px 12px;border-radius:12px;background:rgba(56,189,248,.14);
+  border:1px solid var(--accent2);display:flex;flex-direction:column;gap:8px;font-size:14px}
+.pb-btns{display:flex;gap:8px}
+.sc-free{font-weight:700;white-space:nowrap}
+.sc-free.good{color:#86efac}
+.sc-free.mid{color:var(--warn)}
+.sc-free.bad{color:var(--danger)}
+.car-bar-btns{flex-wrap:wrap}
