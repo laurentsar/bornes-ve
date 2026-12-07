@@ -294,8 +294,9 @@ function fetchByBBoxEnseigne(lat, lon, radiusKm, term) {
   return fetchRows(q, 3);
 }
 function fetchPriorityInBBox(lat, lon, radiusKm) {
-  return Promise.all(PRIORITY_ENSEIGNES.map(term => fetchByBBoxEnseigne(lat, lon, radiusKm, term).catch(() => [])))
-    .then(lists => lists.reduce((acc, l) => mergeRows(acc, l), []));
+  const errs = [];
+  return Promise.all(PRIORITY_ENSEIGNES.map(term => soft(fetchByBBoxEnseigne(lat, lon, radiusKm, term), errs)))
+    .then(lists => failIfAllFailed(lists.reduce((acc, l) => mergeRows(acc, l), []), errs));
 }
 
 // ---------- rendu : filtres ----------
@@ -693,6 +694,15 @@ async function refreshAll() {
   setTimeout(() => { const s = el('mineList').querySelector('.status'); if (s) s.remove(); }, 3500);
 }
 
+// Exécute une requête sans faire échouer les autres, mais GARDE l'erreur :
+// si tout échoue, on l'affiche au lieu de « aucune borne trouvée ».
+function soft(promise, errs) {
+  return promise.catch(e => { errs.push(e); return []; });
+}
+function failIfAllFailed(rows, errs) {
+  if (!rows.length && errs.length) throw errs[0];
+  return rows;
+}
 // ---------- recherche ----------
 async function doSearch() {
   const term = el('communeInput').value.trim();
@@ -703,7 +713,8 @@ async function doSearch() {
   el('searchList').innerHTML = '';
   try {
     // 1) On tente de géocoder le terme comme une VILLE (accent/casse-proof).
-    const geo = await geocodeCity(term).catch(() => null);
+    const errs = [];
+    const geo = await geocodeCity(term).catch(e => { errs.push(e); return null; });
     let rows;
     if (geo) {
       // Ville reconnue → bbox autour du centre (rattrape les communes VIDES et les
@@ -711,25 +722,26 @@ async function doSearch() {
       // + réseaux prioritaires (Tesla/Lidl/Izivia/Aldi) en requête dédiée : la bbox seule
       // plafonne à ~500 lignes et peut les exclure dans une zone dense.
       const [bboxRows, ensRows, prioRows] = await Promise.all([
-        fetchByBBox(geo.lat, geo.lon, 8).catch(() => []),
-        fetchByEnseigne(term).catch(() => []),
-        fetchPriorityInBBox(geo.lat, geo.lon, 8).catch(() => []),
+        soft(fetchByBBox(geo.lat, geo.lon, 8), errs),
+        soft(fetchByEnseigne(term), errs),
+        soft(fetchPriorityInBBox(geo.lat, geo.lon, 8), errs),
       ]);
       rows = mergeRows(mergeRows(bboxRows, ensRows), prioRows);
     } else {
       // Pas une ville (marque / adresse) → commune + enseigne + adresse.
       const [c, e, a] = await Promise.all([
-        fetchByCommune(term).catch(() => []),
-        fetchByEnseigne(term).catch(() => []),
-        fetchByAdresse(term).catch(() => []),
+        soft(fetchByCommune(term), errs),
+        soft(fetchByEnseigne(term), errs),
+        soft(fetchByAdresse(term), errs),
       ]);
       rows = mergeRows(mergeRows(c, e), a);
     }
+    failIfAllFailed(rows, errs);
     searchRaw = rows;
     renderSearch();
     if (!searchRaw.length) el('searchStatus').textContent = 'Aucune borne trouvée pour « ' + term + ' ».';
   } catch (e) {
-    el('searchStatus').textContent = '⚠️ Erreur réseau (' + e.message + '). Réessaie.';
+    el('searchStatus').textContent = '⚠️ Erreur réseau (' + (e && (e.message || e)) + '). Réessaie.';
   }
 }
 
