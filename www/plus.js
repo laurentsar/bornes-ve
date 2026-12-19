@@ -874,15 +874,73 @@ async function loadSuperchargers(wake) {
   superSites = { t: Date.now(), sites: res.sites || [] };
   lsSet('bornesSuperchargeurs', superSites);
   if (!superSites.sites.length) { el('cpList').innerHTML = '<p class="cp-note">Aucun superchargeur autour de la voiture.</p>'; return; }
-  el('cpList').innerHTML = superSites.sites.slice(0, 12).map(s => {
+  el('cpList').innerHTML = `<div id="sucTop">${sucTop5(superSites.sites)}</div>` + superSites.sites.slice(0, 12).map(s => {
     const free = s.libres, tot = s.total;
     const cls = s.ferme ? 'bad' : free == null ? '' : free === 0 ? 'bad' : free <= 2 ? 'mid' : 'good';
     return `<div class="cp-row"><div><div class="cp-prov">${esc(s.nom)}</div>
-      <div class="cp-tar">${s.km} km · <a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}" target="_blank" rel="noopener">🧭 Y aller</a></div></div>
+      <div class="cp-tar">${s.km} km · <a href="https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lon}" target="_blank" rel="noopener">🧭 Y aller</a> · ${sucLink(s.nom, s.lat, s.lon)}</div></div>
       <div class="sc-free ${cls}">${s.ferme ? 'fermé' : (free != null ? free + '/' + tot : '?')}</div></div>`;
   }).join('');
   if (searchRaw.length) renderResults();
 }
+// Prix des Superchargeurs. suc-tracker.eu (site indépendant) est affiché tel quel dans la fiche :
+// ses données sont chiffrées, l'appli ne les lit pas. On y lit le prix, on le saisit à côté, et le
+// top 5 se calcule sur ces prix mémorisés (et sur « mon prix » des favoris).
+let sucPrix = lsGet('bornesSucPrix', []);   // [{nom, lat, lon, prix, t}]
+function sucNom(nom) {
+  return String(nom || '').replace(/supercharge(u)?r|tesla/ig, '').replace(/^[\s,\-–:]+|[\s,\-–:]+$/g, '').replace(/\s+/g, ' ').trim();
+}
+function sucLink(nom, lat, lon) {
+  return `<a class="ext-link suc-link" href="https://suc-tracker.eu/" target="_blank" rel="noopener" data-nom="${esc(sucNom(nom))}" data-lat="${num(lat)}" data-lon="${num(lon)}">💶 Prix (SuC Tracker)</a>`;
+}
+function sucPrixConnu(lat, lon) {
+  const p = sucPrix.find(x => distKm(num(lat), num(lon), x.lat, x.lon) <= 0.4);
+  if (p) return p;
+  const f = myStations.find(x => {
+    const n = x.snap || x;
+    return x.price && x.price.type === 'kwh' && x.price.value > 0 && n.lat && distKm(num(lat), num(lon), num(n.lat), num(n.lon)) <= 0.4;
+  });
+  return f ? { prix: f.price.value, t: null } : null;
+}
+function sucTop5(sites) {
+  const l = sites.filter(s => !s.ferme).map(s => ({ s, p: sucPrixConnu(s.lat, s.lon) })).filter(x => x.p)
+    .sort((a, b) => a.p.prix - b.p.prix || a.s.km - b.s.km).slice(0, 5);
+  if (!l.length) return '<p class="cp-note">🏆 Top 5 des moins chers : ouvre « Prix » sur un Superchargeur et note le prix affiché, le classement se remplit.</p>';
+  return `<div class="suc-top"><b>🏆 Moins chers à proximité</b><ol>${l.map(({ s, p }) =>
+    `<li>${esc(sucNom(s.nom))} · <b>${p.prix.toFixed(2).replace('.', ',')} €/kWh</b> · ${s.km} km${p.t ? ' · relevé le ' + new Date(p.t).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }) : ''}</li>`).join('')}</ol></div>`;
+}
+function sucFiche(a) {
+  const zone = a.closest('.ext-links, .cp-row');
+  if (!zone) return false;
+  const deja = zone.nextElementSibling;
+  if (deja && deja.classList.contains('suc-fiche')) { deja.remove(); return true; }
+  document.querySelectorAll('.suc-fiche').forEach(x => x.remove());   // une seule carte chargée à la fois
+  const nom = a.dataset.nom, lat = num(a.dataset.lat), lon = num(a.dataset.lon), connu = sucPrixConnu(lat, lon);
+  const d = document.createElement('div');
+  d.className = 'suc-fiche';
+  d.innerHTML = `<p class="suc-aide">Cherche « ${esc(nom)} » dans la carte, puis note le prix :</p>
+    <form class="suc-form"><input type="text" inputmode="decimal" aria-label="Prix en euros par kWh" placeholder="0,39" value="${connu ? String(connu.prix).replace('.', ',') : ''}"><span>€/kWh</span><button type="submit" class="primary">Enregistrer</button></form>
+    <iframe title="Prix sur SuC Tracker" src="https://suc-tracker.eu/" allow="geolocation" referrerpolicy="no-referrer"></iframe>`;
+  zone.after(d);
+  zone.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  d.querySelector('form').onsubmit = e => {
+    e.preventDefault();
+    const v = num(d.querySelector('input').value), aide = d.querySelector('.suc-aide');
+    if (!(v > 0 && v < 3) || !lat) { aide.textContent = 'Prix invalide : saisis par exemple 0,39'; return; }
+    sucPrix = sucPrix.filter(x => distKm(lat, lon, x.lat, x.lon) > 0.4).concat({ nom, lat, lon, prix: v, t: Date.now() });
+    lsSet('bornesSucPrix', sucPrix);
+    aide.textContent = `✅ ${String(v).replace('.', ',')} €/kWh enregistré pour ${nom}`;
+    const top = el('sucTop');
+    if (top && superSites) top.innerHTML = sucTop5(superSites.sites);
+  };
+  if (navigator.clipboard) navigator.clipboard.writeText(nom).then(
+    () => { d.querySelector('.suc-aide').textContent = `« ${nom} » copié : colle-le dans la recherche, puis note le prix :`; }, () => {});
+  return true;
+}
+document.addEventListener('click', e => {
+  const a = e.target.closest && e.target.closest('.suc-link');
+  if (a && navigator.onLine && sucFiche(a)) { e.preventDefault(); e.stopPropagation(); }
+}, true);
 // Badge « places libres » sur les cartes Tesla (résultat de moins de 15 min).
 function superBadge(s) {
   if (!superSites || Date.now() - superSites.t > 15 * 60000) return '';

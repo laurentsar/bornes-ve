@@ -559,11 +559,12 @@ function card(s, mine, it) {
     const bounds = [lat + dd, lon + dd, lat - dd, lon - dd].join(',');
     return `https://www.tesla.com/fr_fr/findus?bounds=${bounds}&location=${encodeURIComponent(s.nom || s.commune || '')}`;
   })() : '';
-  const extLinks = (cmUrl || cfUrl || teslaUrl)
+  const extLinks = (cmUrl || cfUrl || isTesla)
     ? `<div class="ext-links">
         ${cmUrl ? `<a class="ext-link" href="${cmUrl}" target="_blank" rel="noopener">🔗 Chargemap</a>` : ''}
         ${cfUrl ? `<a class="ext-link" href="${cfUrl}" target="_blank" rel="noopener">🔗 ChargeFinder</a>` : ''}
         ${teslaUrl ? `<a class="ext-link" href="${teslaUrl}" target="_blank" rel="noopener">🔗 Tesla (prix)</a>` : ''}
+        ${isTesla ? sucLink(s.nom || s.commune, s.lat, s.lon) : ''}
       </div>` : '';
   // Id d'ACTION : pour un favori on utilise l'id du favori (it.id) — le snap.id peut
   // avoir changé après une actualisation, ce qui cassait suppression / prix.

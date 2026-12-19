@@ -284,3 +284,14 @@ input[type=date]{background:var(--card);border:1px solid var(--line);color:var(-
 .sc-free.mid{color:var(--warn)}
 .sc-free.bad{color:var(--danger)}
 .car-bar-btns{flex-wrap:wrap}
+
+/* Prix SuC Tracker dans la fiche d'un Superchargeur */
+.suc-fiche{margin:10px 0}
+.suc-fiche iframe{width:100%;height:min(60vh,480px);border:1px solid var(--line);border-radius:12px;background:#fff}
+.suc-aide{margin:0 0 8px;font-size:13px;color:var(--muted)}
+.suc-form{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.suc-form input{width:80px;margin:0}
+.suc-form button{min-height:44px}
+.suc-top{margin-bottom:12px;font-size:14px}
+.suc-top ol{margin:6px 0 0;padding-left:22px}
+.suc-top li{margin:4px 0}
